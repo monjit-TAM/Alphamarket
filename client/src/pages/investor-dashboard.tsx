@@ -1,3 +1,4 @@
+import { AdvisorAccessCards } from "@/components/advisor-access-cards";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -268,6 +269,8 @@ export default function InvestorDashboard() {
             </Button>
           </Link>
         </div>
+
+        <AdvisorAccessCards />
 
         {subscriptions && subscriptions.filter(s => s.status === "active" && s.requiresRiskProfiling && !s.riskProfiling).map(sub => (
           <Card key={`rp-${sub.id}`} className="border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/20" data-testid={`banner-risk-profiling-${sub.id}`}>

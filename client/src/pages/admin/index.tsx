@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { useLocation, Link } from "wouter";
 import { Navbar } from "@/components/navbar";
@@ -12,7 +13,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { Users, BarChart3, LayoutDashboard, LogOut, Settings, IndianRupee, PieChart, Link2, TrendingUp, Package } from "lucide-react";
+import { Users, BarChart3, LayoutDashboard, LogOut, Settings, IndianRupee, PieChart, Link2, TrendingUp, Package, ShieldCheck, Percent } from "lucide-react";
 
 import AdminAdvisors from "./admin-advisors";
 import AdminStrategies from "./admin-strategies";
@@ -28,6 +29,8 @@ import AdminBrokerReports from "./admin-broker-reports";
 import AdminBaskets from "./admin-baskets";
 import AdminToolPricing from "./admin-tool-pricing";
 import AdminResellers from "./admin-resellers";
+import AdminAccessApprovals, { PendingBadge } from "./access/approvals";
+import AdminCommission from "./access/commission";
 
 const sidebarItems = [
   { title: "Dashboard", icon: LayoutDashboard, path: "/admin" },
@@ -44,11 +47,28 @@ const sidebarItems = [
   { title: "Basket Publishing", icon: Package, path: "/admin/baskets" },
   { title: "Tool Pricing", icon: IndianRupee, path: "/admin/tool-pricing" },
   { title: "Resellers", icon: Users, path: "/admin/resellers" },
+  { title: "Access Approvals", icon: ShieldCheck, path: "/admin/access" },
+  { title: "Commission", icon: Percent, path: "/admin/commission" },
 ];
 
 export default function AdminDashboard() {
   const { user, logout } = useAuth();
   const [location] = useLocation();
+
+  // the top bar can be one or two rows tall: measure it so the sidebar starts below it
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [navH, setNavH] = useState(56);
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const measure = () => setNavH(Math.max(0, Math.round(shell.getBoundingClientRect().top + window.scrollY)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    const nav = shell.parentElement?.previousElementSibling;
+    if (nav) ro.observe(nav);
+    window.addEventListener("resize", measure);
+    return () => { ro.disconnect(); window.removeEventListener("resize", measure); };
+  }, [user?.role]);
 
   if (!user || user.role !== "admin") {
     return (
@@ -69,6 +89,7 @@ export default function AdminDashboard() {
   const style = {
     "--sidebar-width": "14rem",
     "--sidebar-width-icon": "3rem",
+    "--am-nav-h": `${navH}px`,
   };
 
   const renderPage = () => {
@@ -84,6 +105,8 @@ export default function AdminDashboard() {
     if (location === "/admin/broker-reports") return <AdminBrokerReports />;
     if (location === "/admin/licenses") return <Licenses />;
     if (location === "/admin/resellers") return <AdminResellers />;
+    if (location === "/admin/access") return <AdminAccessApprovals />;
+    if (location === "/admin/commission") return <AdminCommission />;
     if (location === "/admin/tool-pricing") return <AdminToolPricing />;
     return <AdminHome />;
   };
@@ -92,8 +115,8 @@ export default function AdminDashboard() {
     <div className="min-h-screen bg-background">
       <Navbar />
       <SidebarProvider style={style as React.CSSProperties}>
-        <div className="flex h-[calc(100vh-3.5rem)] w-full">
-          <Sidebar>
+        <div ref={shellRef} className="flex w-full" style={{ height: `calc(100vh - ${navH}px)` }}>
+          <Sidebar className="md:top-[var(--am-nav-h)] md:h-[calc(100svh-var(--am-nav-h))]">
             <SidebarContent className="pt-2">
               <SidebarGroup>
                 <SidebarGroupContent>
@@ -117,7 +140,8 @@ export default function AdminDashboard() {
                           >
                             <Link href={item.path}>
                               <item.icon className="w-4 h-4" />
-                              <span>{item.title}</span>
+                              <span className="flex-1">{item.title}</span>
+                              {item.path === "/admin/access" && <PendingBadge />}
                             </Link>
                           </SidebarMenuButton>
                         </SidebarMenuItem>

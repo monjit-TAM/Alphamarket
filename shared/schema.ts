@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, integer, boolean, timestamp, numeric, pgEnum, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, integer, boolean, timestamp, numeric, pgEnum, jsonb, uuid } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -542,4 +542,65 @@ export const advisorClients = pgTable("advisor_clients", {
   linkedAt: timestamp("linked_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ── Advisor-granted access, approvals, commission (migration: access-grants) ──
+export const accessGrants = pgTable("access_grants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  clientId: varchar("client_id").references(() => advisorClients.id),
+  strategyId: varchar("strategy_id").notNull().references(() => strategies.id),
+  planId: varchar("plan_id").notNull().references(() => plans.id),
+  mode: text("mode").notNull(),
+  fee: numeric("fee").notNull(),
+  periodDays: integer("period_days"),
+  status: text("status").notNull().default("pending"),
+  note: text("note"),
+  commissionRate: numeric("commission_rate"),
+  commissionAmount: numeric("commission_amount"),
+  commissionStatus: text("commission_status"),
+  waiverSource: text("waiver_source"),
+  waiverReason: text("waiver_reason"),
+  rejectReason: text("reject_reason"),
+  decidedBy: varchar("decided_by").references(() => users.id),
+  decidedAt: timestamp("decided_at"),
+  subscriptionId: varchar("subscription_id").references(() => subscriptions.id),
+  paymentId: varchar("payment_id").references(() => payments.id),
+  activatedAt: timestamp("activated_at"),
+  endedAt: timestamp("ended_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const commissionWaivers = pgTable("commission_waivers", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  scope: text("scope").notNull(),
+  clientId: varchar("client_id").references(() => advisorClients.id),
+  importId: varchar("import_id").references(() => advisorClientImports.id),
+  firstN: integer("first_n"),
+  reason: text("reason").notNull(),
+  active: boolean("active").notNull().default(true),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const advisorCommissionRates = pgTable("advisor_commission_rates", {
+  advisorId: varchar("advisor_id").primaryKey().references(() => users.id),
+  rate: numeric("rate").notNull(),
+  updatedBy: varchar("updated_by").references(() => users.id),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const commissionPaymentCredits = pgTable("commission_payment_credits", {
+  paymentId: varchar("payment_id").primaryKey().references(() => payments.id),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  gross: numeric("gross").notNull(),
+  rate: numeric("rate").notNull(),
+  waived: boolean("waived").notNull(),
+  advisorShare: numeric("advisor_share").notNull(),
+  advisorPaymentId: uuid("advisor_payment_id"),
+  creditedBy: varchar("credited_by").references(() => users.id),
+  creditedAt: timestamp("credited_at").notNull().defaultNow(),
 });

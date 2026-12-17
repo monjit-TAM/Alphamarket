@@ -14,6 +14,7 @@ import { registerResellerRoutes } from "./reseller/routes";
 import { registerResellerAdminRoutes } from "./reseller/admin-routes";
 import { registerResellerMeRoutes } from "./reseller/me-routes";
 import { registerAdvisorClientRoutes } from "./advisor-clients";
+import { registerAccessGrantRoutes } from "./access-grants";
 import { getLiveQuote, getLivePrices, setGrowwAccessToken, getGrowwTokenStatus, getOptionChainExpiries, getOptionChain } from "./groww";
 import type { Plan, BasketRebalance } from "@shared/schema";
 import { esignAgreements, appSettings, calls, positions, strategies } from "@shared/schema";
@@ -100,6 +101,7 @@ export async function registerRoutes(
   registerResellerAdminRoutes(app, requireAdmin);
   registerResellerMeRoutes(app);
   registerAdvisorClientRoutes(app, requireAdvisor);
+  registerAccessGrantRoutes(app, { requireAuth, requireAdvisor, requireAdmin });
   setupGoogleAuth(app, storage);
   setupGithubAuth(app, storage);
 

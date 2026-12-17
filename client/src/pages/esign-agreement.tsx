@@ -1,3 +1,4 @@
+import { EsignNextButton } from "@/components/advisor-access-cards";
 import { useState, useRef, useEffect } from "react";
 import { useParams, useLocation, useSearch } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -432,13 +433,11 @@ export default function EsignAgreementPage() {
                   A copy of this agreement has been sent to your registered email and the advisor's email.
                 </p>
               </div>
-              <Button
-                onClick={() => navigate(`/strategies/${id}/payment?plan=${planId}`)}
-                data-testid="button-proceed-payment-after-esign"
-              >
-                Proceed to Payment
-                <ArrowRight className="w-4 h-4 ml-1" />
-              </Button>
+              <EsignNextButton
+                strategyId={String(id)}
+                planId={planId ?? null}
+                onPay={() => navigate(`/strategies/${id}/payment?plan=${planId}`)}
+              />
             </CardContent>
           </Card>
         )}

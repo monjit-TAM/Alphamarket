@@ -4,6 +4,7 @@ import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -15,12 +16,14 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import {
   Users, UserPlus, Upload, Download, Search, MoreHorizontal, Pencil, Trash2, MessageCircle,
-  UserX, UserCheck, BadgeCheck, LineChart, ChevronLeft, ChevronRight,
+  UserX, UserCheck, BadgeCheck, LineChart, ChevronLeft, ChevronRight, KeyRound, X,
 } from "lucide-react";
 import { api, inviteText, whatsappUrl, STATUS_LABEL, type ClientListResponse, type ClientRow, type ClientStatus, type ReferralCode } from "./api";
 import { ReferralCard } from "./referral-card";
 import { ImportDialog } from "./import-dialog";
 import { ClientForm } from "./client-form";
+import { GrantDialog } from "./grant-dialog";
+import { GrantsList } from "./grants-list";
 
 const TILES: { key: "" | ClientStatus; label: string; stat: keyof ClientListResponse["stats"]; icon: any; tint: string }[] = [
   { key: "", label: "All clients", stat: "total", icon: Users, tint: "text-[#0F1A2E] bg-slate-100" },
@@ -47,6 +50,10 @@ export default function ClientsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ClientRow | null>(null);
   const [removing, setRemoving] = useState<ClientRow | null>(null);
+  const [view, setView] = useState<"clients" | "access">("clients");
+  const [selected, setSelected] = useState<Map<string, ClientRow>>(new Map());
+  const [grantOpen, setGrantOpen] = useState(false);
+  const toggle = (c: ClientRow) => setSelected((m) => { const n = new Map(m); n.has(c.id) ? n.delete(c.id) : n.set(c.id, c); return n; });
 
   useEffect(() => {
     const t = setTimeout(() => { setSearch(q.trim()); setPage(1); }, 300);
@@ -112,6 +119,17 @@ export default function ClientsPage() {
 
       <ReferralCard />
 
+      <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
+        {([["clients", "Clients", Users], ["access", "Access requests", KeyRound]] as const).map(([key, label, Icon]) => (
+          <button key={key} type="button" onClick={() => setView(key)} data-testid={`view-${key}`}
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition ${view === key ? "bg-white shadow-sm text-[#0F1A2E] font-medium" : "text-muted-foreground"}`}>
+            <Icon className="w-4 h-4" /> {label}
+          </button>
+        ))}
+      </div>
+
+      {view === "access" ? <GrantsList /> : <>
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {TILES.map((t) => (
           <button
@@ -129,6 +147,16 @@ export default function ClientsPage() {
         ))}
       </div>
 
+      {selected.size > 0 && (
+        <div className="flex items-center gap-3 rounded-xl border border-[#1446C8]/20 bg-[#1446C8]/[0.04] px-4 py-2.5" data-testid="selection-bar">
+          <span className="text-sm font-medium">{selected.size} selected</span>
+          <Button size="sm" className="bg-[#1446C8] hover:bg-[#1446C8]/90" onClick={() => setGrantOpen(true)} data-testid="give-access">
+            <KeyRound className="w-4 h-4 mr-1" /> Give access
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Map())}><X className="w-4 h-4 mr-1" /> Clear</Button>
+        </div>
+      )}
+
       <div className="relative max-w-sm">
         <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, mobile, email, client ID or tag" className="pl-9" data-testid="clients-search" />
@@ -138,6 +166,13 @@ export default function ClientsPage() {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-muted-foreground">
             <tr>
+              <th className="pl-3 py-2.5 w-8">
+                <Checkbox
+                  checked={!!data?.rows.length && data.rows.every((c) => selected.has(c.id))}
+                  onCheckedChange={(v) => setSelected((m) => { const n = new Map(m); data?.rows.forEach((c) => (v ? n.set(c.id, c) : n.delete(c.id))); return n; })}
+                  data-testid="select-page"
+                />
+              </th>
               {["Client", "Mobile", "Email", "City", "Tags", "Status", ""].map((h) => (
                 <th key={h} className="text-left font-medium px-3 py-2.5 whitespace-nowrap">{h}</th>
               ))}
@@ -145,10 +180,10 @@ export default function ClientsPage() {
           </thead>
           <tbody className={isFetching && !fresh ? "opacity-60" : ""}>
             {isLoading && [0, 1, 2].map((i) => (
-              <tr key={i} className="border-t"><td colSpan={7} className="px-3 py-3"><Skeleton className="h-5 w-full" /></td></tr>
+              <tr key={i} className="border-t"><td colSpan={8} className="px-3 py-3"><Skeleton className="h-5 w-full" /></td></tr>
             ))}
             {!isLoading && data?.rows.length === 0 && (
-              <tr><td colSpan={7} className="px-3 py-12 text-center">
+              <tr><td colSpan={8} className="px-3 py-12 text-center">
                 <Users className="w-10 h-10 mx-auto text-[#1446C8]/30 mb-2" />
                 <p className="text-muted-foreground text-sm">
                   {search || status ? "No clients match this filter." : "No clients yet. Import your list or share your invite link."}
@@ -157,6 +192,7 @@ export default function ClientsPage() {
             )}
             {data?.rows.map((c) => (
               <tr key={c.id} className="border-t hover:bg-slate-50/60" data-testid="client-row">
+                <td className="pl-3 py-2.5"><Checkbox checked={selected.has(c.id)} onCheckedChange={() => toggle(c)} data-testid="select-row" /></td>
                 <td className="px-3 py-2.5">
                   <div className="font-medium">{c.name}</div>
                   {c.clientRef && <div className="text-xs text-muted-foreground">{c.clientRef}</div>}
@@ -206,6 +242,10 @@ export default function ClientsPage() {
         </div>
       )}
 
+      </>}
+
+      <GrantDialog open={grantOpen} onOpenChange={setGrantOpen} clients={Array.from(selected.values())}
+        onDone={() => { setSelected(new Map()); qc.invalidateQueries({ queryKey: ["/api/advisor/grants"] }); }} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} onDone={refresh} />
       <ClientForm open={formOpen} onOpenChange={setFormOpen} client={editing} onSaved={refresh} />
       <AlertDialog open={!!removing} onOpenChange={(v) => !v && setRemoving(null)}>
