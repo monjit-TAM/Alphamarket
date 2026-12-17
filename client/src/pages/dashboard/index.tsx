@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import AdvisorWalkthrough from "@/components/advisor-walkthrough";
 import { useAuth } from "@/lib/auth";
 import { useLocation, Link } from "wouter";
@@ -15,7 +16,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import {
+import { Users,
   LayoutDashboard,
   HelpCircle,
   Globe,
@@ -40,6 +41,7 @@ import ReportsPage from "./reports";
 import PaymentsPage from "./payments-page";
 import QuestionsPage from "./questions-page";
 import SubscriberPortfolioPage from "./subscriber-portfolio";
+import ClientsPage from "./clients";
 
 const sidebarItems = [
   { title: "Dashboard", icon: LayoutDashboard, path: "/dashboard" },
@@ -51,6 +53,7 @@ const sidebarItems = [
   { title: "Reports", icon: BarChart3, path: "/dashboard/reports" },
   { title: "Microsite", icon: Globe, path: "/dashboard/microsite" },
   { title: "Profile", icon: User, path: "/dashboard/profile" },
+  { title: "My Clients", icon: Users, path: "/dashboard/clients" },
 ];
 
 export default function Dashboard() {
@@ -63,6 +66,21 @@ export default function Dashboard() {
     refetchInterval: 30000,
   });
   const unreadCount = unreadData?.count || 0;
+
+  // the top bar can be one or two rows tall: measure it so the sidebar starts below it
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [navH, setNavH] = useState(56);
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const measure = () => setNavH(Math.max(0, Math.round(shell.getBoundingClientRect().top + window.scrollY)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    const nav = shell.parentElement?.previousElementSibling;
+    if (nav) ro.observe(nav);
+    window.addEventListener("resize", measure);
+    return () => { ro.disconnect(); window.removeEventListener("resize", measure); };
+  }, [user?.role]);
 
   if (!user || user.role !== "advisor") {
     return (
@@ -83,10 +101,12 @@ export default function Dashboard() {
   const style = {
     "--sidebar-width": "14rem",
     "--sidebar-width-icon": "3rem",
+    "--am-nav-h": `${navH}px`,
   };
 
   const renderPage = () => {
     if (location === "/dashboard/strategies") return <StrategyManagement />;
+    if (location === "/dashboard/clients") return <ClientsPage />;
     if (location.startsWith("/dashboard/subscriber/") && location.endsWith("/portfolio")) return <SubscriberPortfolioPage />;
     if (location === "/dashboard/plans") return <PlansPage />;
     if (location === "/dashboard/payments") return <PaymentsPage />;
@@ -102,8 +122,8 @@ export default function Dashboard() {
     <div className="min-h-screen bg-background">
       <Navbar />
       <SidebarProvider style={style as React.CSSProperties}>
-        <div className="flex h-[calc(100vh-3.5rem)] w-full">
-          <Sidebar>
+        <div ref={shellRef} className="flex w-full" style={{ height: `calc(100vh - ${navH}px)` }}>
+          <Sidebar className="md:top-[var(--am-nav-h)] md:h-[calc(100svh-var(--am-nav-h))]">
             <SidebarContent className="pt-2">
               <SidebarGroup>
                 <SidebarGroupContent>

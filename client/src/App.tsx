@@ -43,6 +43,7 @@ import ResellerRegister from "@/pages/reseller-register";
 import ResellerProgram from "@/pages/reseller-program";
 import ResellerAgreement from "@/pages/reseller-agreement";
 import ResellerDashboard from "@/pages/reseller-dashboard";
+import JoinPage from "@/pages/join";
 
 function Router() {
   return (
@@ -54,6 +55,8 @@ function Router() {
       <Route path="/reseller/register" component={ResellerRegister} />
       <Route path="/reseller" component={ResellerProgram} />
       <Route path="/reseller-agreement" component={ResellerAgreement} />
+      <Route path="/join/:code" component={JoinPage} />
+      <Route path="/join" component={JoinPage} />
       <Route path="/forgot-password" component={ForgotPasswordPage} />
       <Route path="/reset-password" component={ResetPasswordPage} />
       <Route path="/strategies" component={StrategiesMarketplace} />

@@ -499,3 +499,47 @@ export const resellerLedger = pgTable("reseller_ledger", {
 export const insertResellerSchema = createInsertSchema(resellers).omit({ id: true, createdAt: true });
 export const insertResellerCustomerSchema = createInsertSchema(resellerCustomers).omit({ id: true, enrolledAt: true });
 export const insertResellerLedgerSchema = createInsertSchema(resellerLedger).omit({ id: true, createdAt: true });
+
+// ── Advisor clients: client list, bulk imports, referral links ─────────────
+export const advisorReferralCodes = pgTable("advisor_referral_codes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  code: text("code").notNull().unique(),
+  label: text("label"),
+  active: boolean("active").notNull().default(true),
+  clicks: integer("clicks").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const advisorClientImports = pgTable("advisor_client_imports", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  fileName: text("file_name"),
+  totalRows: integer("total_rows").notNull().default(0),
+  inserted: integer("inserted").notNull().default(0),
+  updated: integer("updated").notNull().default(0),
+  skipped: integer("skipped").notNull().default(0),
+  consentText: text("consent_text").notNull(),
+  consentIp: text("consent_ip"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const advisorClients = pgTable("advisor_clients", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  advisorId: varchar("advisor_id").notNull().references(() => users.id),
+  userId: varchar("user_id").references(() => users.id),
+  name: text("name").notNull(),
+  email: text("email"),
+  phone: text("phone"),
+  city: text("city"),
+  tags: text("tags").array(),
+  notes: text("notes"),
+  clientRef: text("client_ref"),
+  source: text("source").notNull().default("manual"),
+  importId: varchar("import_id").references(() => advisorClientImports.id),
+  referralCodeId: varchar("referral_code_id").references(() => advisorReferralCodes.id),
+  archived: boolean("archived").notNull().default(false),
+  linkedAt: timestamp("linked_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});

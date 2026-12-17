@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import type { User } from "@shared/schema";
+import { useAdvisorRefAttach } from "@/lib/advisor-ref";
 
 interface AuthContextType {
   user: User | null;
@@ -35,6 +36,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     fetchUser();
   }, [fetchUser]);
+  useAdvisorRefAttach(user);
 
   const login = async (username: string, password: string): Promise<User> => {
     const res = await fetch("/api/auth/login", {

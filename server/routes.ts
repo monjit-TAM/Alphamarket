@@ -4,6 +4,7 @@ import type { Express, Request, Response } from "express";
 import swaggerUi from "swagger-ui-express";
 import { registerBrokerApiRoutes, getSwaggerSpec } from "./broker-api";
 import { registerBrokerApiRoutesV2 } from "./broker-api-v2";
+import { registerPartnerInvestorRoutes } from "./partner-investor";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { scrypt, randomBytes, timingSafeEqual, createHmac } from "crypto";
@@ -12,12 +13,16 @@ import { setupSession, registerAuthRoutes, setupGoogleAuth, setupGithubAuth, sen
 import { registerResellerRoutes } from "./reseller/routes";
 import { registerResellerAdminRoutes } from "./reseller/admin-routes";
 import { registerResellerMeRoutes } from "./reseller/me-routes";
+import { registerAdvisorClientRoutes } from "./advisor-clients";
 import { getLiveQuote, getLivePrices, setGrowwAccessToken, getGrowwTokenStatus, getOptionChainExpiries, getOptionChain } from "./groww";
 import type { Plan, BasketRebalance } from "@shared/schema";
 import { esignAgreements, appSettings, calls, positions, strategies } from "@shared/schema";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { handleXTSEvent, buildCallEventData, buildPositionEventData, fireWebhookEvent } from "./webhook-dispatcher";
+import { guardNewPosition, guardNewCall, checkExpiry, liveExitFor } from "./posting-guard"; // POST-GUARD v1
+import { rationaleDirectionError } from "./rationale-guard"; // RATIONALE-GUARD v1
+import { levelGuard } from "./level-guard"; // LEVEL-GUARD v1
 import { handleXTSEvent as xtsHandleEvent } from "./xts-bridge";
 import { and, eq, desc, sql } from "drizzle-orm";
 import nseSymbols from "./data/nse-symbols.json";
@@ -94,6 +99,7 @@ export async function registerRoutes(
   registerResellerRoutes(app, storage);
   registerResellerAdminRoutes(app, requireAdmin);
   registerResellerMeRoutes(app);
+  registerAdvisorClientRoutes(app, requireAdvisor);
   setupGoogleAuth(app, storage);
   setupGithubAuth(app, storage);
 
@@ -104,6 +110,7 @@ export async function registerRoutes(
   registerNextraTrade(app);
   registerNextraSimulator(app);
   registerBrokerApiRoutesV2(app);
+  registerPartnerInvestorRoutes(app);
   app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(getSwaggerSpec(), { customCss: ".swagger-ui .topbar { display: none }", customSiteTitle: "AlphaMarket Broker API" }));
 
   // ═══ BROKER INTEGRATION SWAGGER (separate from XTS docs) ═══
@@ -1640,6 +1647,16 @@ export async function registerRoutes(
       if (isPublished && (!req.body.rationale || !req.body.rationale.trim())) {
         return res.status(400).send("Rationale is required to publish a call");
       }
+      {
+        // POST-GUARD v1: clean symbol; refuse levels the market has already passed or a far-off entry
+        const guardMsg = await guardNewCall(req.body, isPublished);
+        if (guardMsg) { console.log("[POST-GUARD] call refused:", guardMsg); return res.status(400).send(guardMsg); }
+      }
+      if (isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: req.body.action, rationale: req.body.rationale, label: req.body.stockName });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] call refused:", req.body.stockName, req.body.action); return res.status(400).send(rgMsg); }
+      }
+      if (isPublished && await levelGuard(req, res, { kind: "call", side: req.body.action, entry: req.body.entryPrice ?? req.body.buyRangeEnd ?? req.body.buyRangeStart, target: req.body.targetPrice, sl: req.body.stopLoss, label: req.body.stockName }, "new", "call create")) return; // LEVEL-GUARD v1
       const c = await storage.createCall({
         ...sanitizeBody(req.body),
         strategyId: req.params.id,
@@ -1820,6 +1837,17 @@ export async function registerRoutes(
         }
       }
 
+      {
+        // POST-GUARD v1: clean symbol; option expiry must be a real contract; refuse levels the
+        // market has already passed or an entry far from the live premium
+        const guardMsg = await guardNewPosition(req.body, segment, isPublished);
+        if (guardMsg) { console.log("[POST-GUARD] position refused:", guardMsg); return res.status(400).send(guardMsg); }
+      }
+      if (isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: body.buySell, callPut: body.callPut, rationale: body.rationale, label: body.symbol });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] position refused:", body.symbol, body.buySell, body.callPut); return res.status(400).send(rgMsg); }
+      }
+      if (isPublished && await levelGuard(req, res, { kind: "position", segment: body.segment, callPut: body.callPut, side: body.buySell, entry: body.entryPrice, target: body.target, sl: body.stopLoss, usePercentage: body.usePercentage, label: [body.symbol, body.strikePrice, body.callPut].filter(Boolean).join(" ") }, "new", "position create")) return; // LEVEL-GUARD v1
       const p = await storage.createPosition({
         ...sanitizeBody(req.body),
         strategyId: req.params.id,
@@ -1901,6 +1929,19 @@ export async function registerRoutes(
             }
             if (vAction === "sell" && vSl < vEntry) {
               return res.status(400).send("Leg " + (v + 1) + ": Stop-loss (" + vSl + ") is below entry (" + vEntry + ") for a SELL position.");
+            }
+          }
+          { // MULTILEG-GUARD v1: target and stop-loss must point the right way for this leg's side (options too)
+            const gAct = String(vleg.buySell || vleg.buy_sell || "Buy").toLowerCase();
+            const gTgt = Number(vleg.target ?? vleg.targetPrice ?? 0);
+            const gSl = Number(vleg.stopLoss ?? vleg.stop_loss ?? 0);
+            if (vEntry > 0 && gAct === "buy") {
+              if (gSl > 0 && gSl >= vEntry) return res.status(400).send("Leg " + (v + 1) + " (BUY): stop-loss " + gSl + " must be below the entry " + vEntry + ".");
+              if (gTgt > 0 && gTgt <= vEntry) return res.status(400).send("Leg " + (v + 1) + " (BUY): target " + gTgt + " must be above the entry " + vEntry + ".");
+            }
+            if (vEntry > 0 && gAct === "sell") {
+              if (gSl > 0 && gSl <= vEntry) return res.status(400).send("Leg " + (v + 1) + " (SELL): stop-loss " + gSl + " must be above the entry " + vEntry + " for a sell leg.");
+              if (gTgt > 0 && gTgt >= vEntry) return res.status(400).send("Leg " + (v + 1) + " (SELL): target " + gTgt + " must be below the entry " + vEntry + " for a sell leg.");
             }
           }
           if (vSl > 0 && vEntry > 0) {
@@ -2077,6 +2118,11 @@ export async function registerRoutes(
       if (stopLoss !== undefined) updateData.stopLoss = stopLoss;
       if (rationale !== undefined) updateData.rationale = rationale;
       if (rationaleAttachment !== undefined) updateData.rationaleAttachment = rationaleAttachment;
+      if (rationale !== undefined && call.isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: call.action, rationale, label: call.stockName });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] call edit refused:", call.stockName); return res.status(400).send(rgMsg); }
+      }
+      if (call.isPublished && (targetPrice !== undefined || stopLoss !== undefined) && await levelGuard(req, res, { kind: "call", side: call.action, entry: call.entryPrice ?? call.buyRangeEnd ?? call.buyRangeStart, target: targetPrice ?? call.targetPrice, sl: stopLoss ?? call.stopLoss, label: call.stockName }, "edit", "call edit")) return; // LEVEL-GUARD v1
       const updated = await storage.updateCall(call.id, updateData);
       if (call.isPublished && (targetPrice !== undefined || stopLoss !== undefined)) {
         const changes: string[] = [];
@@ -2186,6 +2232,11 @@ export async function registerRoutes(
       if (!call.rationale || !call.rationale.trim()) {
         return res.status(400).send("Rationale is required to publish a call");
       }
+      { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: call.action, rationale: call.rationale, label: call.stockName });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] call publish refused:", call.stockName, call.action); return res.status(400).send(rgMsg); }
+      }
+      if (await levelGuard(req, res, { kind: "call", side: call.action, entry: call.entryPrice ?? call.buyRangeEnd ?? call.buyRangeStart, target: call.targetPrice, sl: call.stopLoss, label: call.stockName }, "new", "call publish")) return; // LEVEL-GUARD v1
 
       // ── SEBI Compliance Validations (Reg 18(7), 20(1)) ──
 
@@ -2275,6 +2326,11 @@ export async function registerRoutes(
       if (!pos.rationale || !pos.rationale.trim()) {
         return res.status(400).send("Rationale is required to publish a position");
       }
+      { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: (pos as any).buySell, callPut: (pos as any).callPut, rationale: pos.rationale, label: pos.symbol });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] position publish refused:", pos.symbol); return res.status(400).send(rgMsg); }
+      }
+      if (await levelGuard(req, res, { kind: "position", segment: pos.segment, callPut: (pos as any).callPut, side: (pos as any).buySell, entry: pos.entryPrice, target: pos.target, sl: pos.stopLoss, usePercentage: (pos as any).usePercentage, label: [pos.symbol, pos.strikePrice, (pos as any).callPut].filter(Boolean).join(" ") }, "new", "position publish")) return; // LEVEL-GUARD v1
       const updated = await storage.updatePosition(pos.id, {
         publishMode: "live",
         isPublished: true,
@@ -2302,6 +2358,11 @@ export async function registerRoutes(
         return res.status(400).send("Can only edit active positions");
       }
       const { target, stopLoss, rationale } = req.body;
+      if (rationale !== undefined && pos.isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: (pos as any).buySell, callPut: (pos as any).callPut, rationale, label: pos.symbol });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] position edit refused:", pos.symbol); return res.status(400).send(rgMsg); }
+      }
+      if (pos.isPublished && (target !== undefined || stopLoss !== undefined) && await levelGuard(req, res, { kind: "position", segment: pos.segment, callPut: (pos as any).callPut, side: (pos as any).buySell, entry: pos.entryPrice, target: target ?? pos.target, sl: stopLoss ?? pos.stopLoss, usePercentage: (pos as any).usePercentage, label: [pos.symbol, pos.strikePrice, (pos as any).callPut].filter(Boolean).join(" ") }, "edit", "position edit")) return; // LEVEL-GUARD v1
       const updated = await storage.updatePosition(pos.id, {
         ...(target !== undefined ? { target } : {}),
         ...(stopLoss !== undefined ? { stopLoss } : {}),
@@ -5997,6 +6058,11 @@ export async function registerRoutes(
 
       const mode = publish_mode || "live";
       const isPublished = mode === "live";
+      if (isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action, rationale, label: stock_name });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] DYOR call refused:", stock_name, action); return res.status(400).json({ error: rgMsg }); }
+      }
+      if (isPublished && await levelGuard(req, res, { kind: "call", side: action, entry: buy_range_end ?? buy_range_start, target: target_price, sl: stop_loss, label: stock_name }, "new", "dyor call", true)) return; // LEVEL-GUARD v1
       const c = await storage.createCall({
         strategyId: strategy_id,
         stockName: stock_name,
@@ -6042,6 +6108,11 @@ export async function registerRoutes(
 
       const mode = publish_mode || "live";
       const isPublished = mode === "live" || mode === "watchlist";
+      if (isPublished) { // RATIONALE-GUARD v1
+        const rgMsg = rationaleDirectionError({ action: buy_sell, callPut: call_put, rationale, label: symbol });
+        if (rgMsg) { console.log("[RATIONALE-GUARD] DYOR position refused:", symbol); return res.status(400).json({ error: rgMsg }); }
+      }
+      if (isPublished && await levelGuard(req, res, { kind: "position", segment, callPut: call_put, side: buy_sell, entry: entry_price, target, sl: stop_loss, label: [symbol, strike_price, call_put].filter(Boolean).join(" ") }, "new", "dyor position", true)) return; // LEVEL-GUARD v1
       const p = await storage.createPosition({
         strategyId: strategy_id,
         symbol: symbol,
@@ -8719,6 +8790,38 @@ export async function registerRoutes(
     } catch (err: any) { res.status(500).send(err.message); }
   });
 
+  // ── RESEND-CLOSE: re-send the close of an already-closed item to brokers still holding it open ──
+  // For orphans (closed here, open at a broker). The dispatcher skips brokers that never got the
+  // pick and brokers that already got a close (data.__resendClose).
+  app.post("/api/admin/broker-calls/:id/resend-close", requireAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const pr = await db.execute(sql`SELECT * FROM positions WHERE id = ${id}`);
+      const p = (pr.rows[0] as any);
+      if (p) {
+        if (p.status === "Active") return res.status(409).json({ success: false, error: "Position is still active; close it first" });
+        if (!p.webhook_rec_id) return res.status(409).json({ success: false, error: "Position was never sent to a broker" });
+        const strategy = await storage.getStrategy(p.strategy_id);
+        if (!strategy) return res.status(404).json({ success: false, error: "Strategy not found" });
+        const ev = buildPositionEventData({ ...p, exitPrice: p.exit_price, gainPercent: p.gain_percent }, strategy) as any;
+        ev.__resendClose = true;
+        await fireWebhookEvent("POSITION_CLOSED", ev, strategy.advisorId);
+        return res.json({ success: true, type: "position", symbol: p.symbol, rec: p.webhook_rec_id });
+      }
+      const cr = await db.execute(sql`SELECT * FROM calls WHERE id = ${id}`);
+      const c = (cr.rows[0] as any);
+      if (!c) return res.status(404).json({ success: false, error: "Not found" });
+      if (c.status === "Active") return res.status(409).json({ success: false, error: "Call is still active; close it first" });
+      if (!c.webhook_rec_id) return res.status(409).json({ success: false, error: "Call was never sent to a broker" });
+      const strategy = await storage.getStrategy(c.strategy_id);
+      if (!strategy) return res.status(404).json({ success: false, error: "Strategy not found" });
+      const ev = buildCallEventData(c, strategy) as any;
+      ev.__resendClose = true;
+      await fireWebhookEvent("CALL_CLOSED", ev, strategy.advisorId);
+      return res.json({ success: true, type: "call", symbol: c.stock_name, rec: c.webhook_rec_id });
+    } catch (err: any) { res.status(500).json({ success: false, error: err.message }); }
+  });
+
   // ── Close a broker call from admin ──
   app.post("/api/admin/broker-calls/:id/close", requireAdmin, async (req, res) => {
     // Phase A (22 Sep 2026): P&L is computed from the NEW exit price (the old SQL read the old, empty
@@ -8744,7 +8847,19 @@ export async function registerRoutes(
         if (!p) return res.status(404).send("Position not found");
         const entry = Number(p.entry_price || 0);
         const isExpiry = trigger === "EXPIRED" && exitPrice !== undefined && exitPrice !== null && exitPrice !== "" && Number(exitPrice) >= 0;
-        const exit = isExpiry ? Number(exitPrice) : Number(exitPrice || p.entry_price || 0);
+        // ADMIN-CLOSE-GUARD: never invent an exit. No price typed -> live price, else refuse.
+        if (isExpiry && Number(exitPrice) === 0) {
+          const bad = await checkExpiry(p.symbol, p.expiry, true);
+          if (bad) return res.status(400).json({ success: false, error: "Cannot mark as expired worthless: " + bad + " Correct the expiry first, or close it at the real price.", symbol: p.symbol });
+        }
+        let typedExit = Number(exitPrice);
+        if (!isExpiry && !(typedExit > 0)) {
+          const live = await liveExitFor(p, "position");
+          if (!(live && live > 0)) return res.status(400).json({ success: false, error: "No live price is available for this position. Please enter the real exit price.", symbol: p.symbol });
+          typedExit = live;
+          console.log("[ADMIN-CLOSE-GUARD] position", id, p.symbol, "closed at live price", live);
+        }
+        const exit = isExpiry ? Number(exitPrice) : typedExit;
         const isSell = String(p.buy_sell || "Buy").toLowerCase() === "sell";
         const gainPercent = isExpiry && exit === 0 && entry > 0 ? (isSell ? "100.00" : "-100.00") : pct(entry, exit, isSell);
         const upd = await db.execute(sql`UPDATE positions SET status = 'Closed', exit_price = ${String(exit)}, exit_date = NOW(), gain_percent = ${gainPercent}
@@ -8763,7 +8878,15 @@ export async function registerRoutes(
         const c = (call.rows[0] as any);
         if (!c) return res.status(404).send("Call not found");
         const entry = Number(c.entry_price || c.buy_range_start || 0);
-        const exit = Number(exitPrice || c.buy_range_start || 0);
+        // ADMIN-CLOSE-GUARD: never invent an exit. No price typed -> live price, else refuse.
+        let typedExitC = Number(exitPrice);
+        if (!(typedExitC > 0)) {
+          const live = await liveExitFor(c, "call");
+          if (!(live && live > 0)) return res.status(400).json({ success: false, error: "No live price is available for this call. Please enter the real exit price.", symbol: c.stock_name });
+          typedExitC = live;
+          console.log("[ADMIN-CLOSE-GUARD] call", id, c.stock_name, "closed at live price", live);
+        }
+        const exit = typedExitC;
         const isSell = String(c.action || "Buy").toLowerCase() === "sell";
         const gainPercent = pct(entry, exit, isSell);
         const upd = await db.execute(sql`UPDATE calls SET status = 'Closed', sell_price = ${String(exit)}, exit_date = NOW(), gain_percent = ${gainPercent}
