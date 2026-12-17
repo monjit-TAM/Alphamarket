@@ -910,6 +910,11 @@ export async function registerRoutes(
         plan = availablePlans[0] || advisorPlans[0];
       }
       if (!plan) return res.status(400).send("No plans available");
+      // paid plans must go through e-sign + payment (or an admin-approved advisor grant)
+      if (Number(plan.amount) > 0) {
+        console.warn(`[Subscribe] blocked free subscribe to paid plan ${plan.id} by user ${req.session.userId}`);
+        return res.status(402).send("This plan needs payment. Please subscribe through the payment page.");
+      }
       const sub = await storage.createSubscription({
         planId: plan.id,
         strategyId: strategy.id,
